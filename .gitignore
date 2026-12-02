@@ -8,3 +8,15 @@ stream/
 __pycache__/
 *.pyc
 .DS_Store
+# Kafka, Spark connector jars and cluster run output (all reproducible)
+tools/
+jars/
+.ivy/
+logs/
+runs_array/
+runs_scale/
+results/array/
+experiments/
+results/scale/
+kafka_work/
+

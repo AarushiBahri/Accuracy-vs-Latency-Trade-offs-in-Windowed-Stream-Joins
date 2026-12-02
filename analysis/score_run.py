@@ -13,6 +13,9 @@ Latencies (wall-clock seconds, also scaled by --speed-multiplier to simulated se
 import argparse, csv, json
 from pathlib import Path
 
+from skew_cost import summarize
+
+
 
 def read_rows(matches_dir):
     for path in Path(matches_dir).glob("*.json"):
@@ -53,7 +56,11 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--results-log", default="./output/results.csv")
     ap.add_argument("--speed-multiplier", type=float, default=1.0)
+    ap.add_argument("--metrics", default=None, help="the run's metrics.jsonl: adds batch time and state size columns")
+    ap.add_argument("--tags", default="", help="extra columns as k=v,k=v (run settings, e.g. source=kafka,overlay_days=10)")
     args = ap.parse_args()
+
+
 
     truth = load_truth(args.ground_truth)
     matched, unmatched = {}, {}
@@ -83,12 +90,31 @@ def main():
         "unm_lat_p50_wall": f"{pct(ul, .5):.3f}", "unm_lat_p99_wall": f"{pct(ul, .99):.3f}",
         "unm_lat_p50_sim": f"{pct(ul, .5) * sp:.1f}", "unm_lat_p99_sim": f"{pct(ul, .99) * sp:.1f}",
     }
+    if args.metrics and Path(args.metrics).exists():
+        cost = summarize(args.metrics) or {}
+        row.update({k: (f"{v:.3f}" if isinstance(v, float) else v) for k, v in cost.items()})
+    for kv in filter(None, args.tags.split(",")):
+        k, _, v = kv.partition("=")
+        row[k.strip()] = v.strip()
+
     log = Path(args.results_log); log.parent.mkdir(parents=True, exist_ok=True)
-    new = not log.exists()
-    with log.open("a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(row)); 
-        if new: w.writeheader()
-        w.writerow(row)
+    old_fields, old_rows = [], []
+    if log.exists():
+        with log.open(newline="") as f:
+            r = csv.DictReader(f)
+            old_fields, old_rows = list(r.fieldnames or []), list(r)
+    fields = old_fields + [k for k in row if k not in old_fields]
+    if fields == old_fields:
+        with log.open("a", newline="") as f:
+            csv.DictWriter(f, fieldnames=fields).writerow(row)
+    else:
+        # new columns (e.g. tags) appended to an older log: rewrite it with the union header so no column
+        # ever shifts; older rows get blanks in the new columns
+        with log.open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=fields)
+            w.writeheader()
+            w.writerows(old_rows + [row])
+
     print(f"[{args.condition}] wm={args.watermark} win={args.join_window} seed={args.seed} -> completeness={completeness:.4f} "
           f"({m}/{total} matched, {u} declared unmatched, {total - m - u} pending); "
           f"match latency p50={pct(ml, .5):.1f}s wall; unmatched-declare p50={pct(ul, .5):.1f}s wall ({pct(ul, .5) * sp:.0f}s sim)")

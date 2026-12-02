@@ -46,8 +46,45 @@ TLC_COLUMNS = [
 ]
 
 
+def overlay_windows(df: pd.DataFrame, span_hours: float, overlay_days: int,
+                    rng: np.random.Generator) -> pd.DataFrame:
+    """LOAD SCALING: take the same clock-time window from `overlay_days` different days and shift them all
+    onto the first one's timeline. The event rate becomes ~overlay_days x real NYC traffic, while durations,
+    zones and time-of-day patterns stay real, and replay wall time does not grow. Each trip still gets its
+    own trip_id later, so ground truth stays exact."""
+    window = pd.Timedelta(hours=span_hours)
+    day = df["tpep_pickup_datetime"].dt.normalize()
+    counts = day.value_counts()
+    # TLC files contain a few stray rows dated outside the month; only days with real volume are usable
+    usable = set(counts[counts >= 0.5 * counts.median()].index)
+    tod_max_s = max(0.0, 86400 - window.total_seconds())
+    # whole seconds, so real (whole-second) TLC timestamps stay whole seconds after the shift
+    tod = pd.Timedelta(seconds=int(rng.uniform(0, tod_max_s))) if tod_max_s > 0 else pd.Timedelta(0)
+    days_needed = int(np.ceil((tod + window) / pd.Timedelta(days=1)))
+    candidates = sorted(d for d in usable
+                        if all(d + pd.Timedelta(days=k) in usable for k in range(days_needed)))
+    if len(candidates) < overlay_days:
+        raise SystemExit(f"--overlay-days {overlay_days}: only {len(candidates)} usable days for a "
+                         f"{span_hours}h window in this file")
+    chosen = sorted(rng.choice(np.array(candidates, dtype="datetime64[ns]"), size=overlay_days, replace=False))
+    base = pd.Timestamp(chosen[0])
+    frames = []
+    for d in chosen:
+        d = pd.Timestamp(d)
+        w0, w1 = d + tod, d + tod + window
+        part = df[(df["tpep_pickup_datetime"] >= w0) & (df["tpep_dropoff_datetime"] < w1)].copy()
+        shift = base - d
+        part["tpep_pickup_datetime"] += shift
+        part["tpep_dropoff_datetime"] += shift
+        frames.append(part)
+    out = pd.concat(frames, ignore_index=True).sort_values("tpep_pickup_datetime").reset_index(drop=True)
+    print(f"[overlay] {overlay_days} days x {span_hours}h window at {tod} -> {len(out)} trips on one timeline "
+          f"(~{len(out) / max(len(frames[0]), 1):.1f}x the rate of a single day)")
+    return out
+
+
 def load_real(path: str, num_trips: int, span_hours: float, rng: np.random.Generator,
-               max_trip_minutes: float = 60.0) -> pd.DataFrame:
+               max_trip_minutes: float = 60.0, overlay_days: int = 1) -> pd.DataFrame:
     cols = ["tpep_pickup_datetime", "tpep_dropoff_datetime", "PULocationID", "fare_amount", "payment_type"]
     if path.endswith(".csv") or path.endswith(".csv.gz"):
         df = pd.read_csv(path, usecols=cols, parse_dates=["tpep_pickup_datetime", "tpep_dropoff_datetime"])
@@ -56,18 +93,33 @@ def load_real(path: str, num_trips: int, span_hours: float, rng: np.random.Gener
     df = df.dropna(subset=["tpep_pickup_datetime", "tpep_dropoff_datetime", "PULocationID"])
     df = df[df["tpep_dropoff_datetime"] > df["tpep_pickup_datetime"]]
 
-    # span_hours only bounds PICKUP time; dropoffs trail pickups by the real
-    # trip duration, which varies (median ~12-15 min, occasional outliers
-    # over an hour). Without a cap here, a narrow pickup window can still
-    # produce a fares stream whose event-time spread is far wider than
-    # span_hours -- which silently makes replay take far longer than
-    # expected. Capping trip duration bounds the fares spread predictably
-    # to roughly span_hours + max_trip_minutes.
+    # span_hours only bounds PICKUP time; dropoffs trail pickups by the real trip duration. Capping trip
+    # duration bounds the fares stream's spread to roughly span_hours + max_trip_minutes.
     trip_minutes = (df["tpep_dropoff_datetime"] - df["tpep_pickup_datetime"]).dt.total_seconds() / 60.0
     df = df[trip_minutes <= max_trip_minutes]
 
     df = df.sort_values("tpep_pickup_datetime").reset_index(drop=True)
 
+    if overlay_days > 1:
+        df = overlay_windows(df, span_hours, overlay_days, rng)
+    else:
+        df = single_window(df, span_hours, rng)
+
+    if len(df) > num_trips:
+        idx = rng.choice(len(df), size=num_trips, replace=False)
+        df = df.iloc[np.sort(idx)]
+    elif len(df) < num_trips:
+        print(f"[warn] only {len(df)} real trips (<= {max_trip_minutes}min) fall inside the {span_hours}h window"
+              f"{f' x {overlay_days} overlaid days' if overlay_days > 1 else ''} -- requested {num_trips}. "
+              f"Using all {len(df)}.")
+
+    df = df.reset_index(drop=True)
+    df.insert(0, "trip_id", [f"t{i:08d}" for i in range(len(df))])
+    return df[TLC_COLUMNS]
+
+
+def single_window(df: pd.DataFrame, span_hours: float, rng: np.random.Generator) -> pd.DataFrame:
+    """The original behaviour: one randomly placed span_hours window of real trips."""
     window = pd.Timedelta(hours=span_hours)
     latest_start = df["tpep_pickup_datetime"].iloc[-1] - window
     earliest_start = df["tpep_pickup_datetime"].iloc[0]
@@ -82,18 +134,8 @@ def load_real(path: str, num_trips: int, span_hours: float, rng: np.random.Gener
     # never be evicted -- biasing completeness upward for reasons unrelated to the stressors.
     window_end = window_start + window
     df = df[(df["tpep_pickup_datetime"] >= window_start) & (df["tpep_dropoff_datetime"] < window_end)]
-    df = df.reset_index(drop=True)
-
-    if len(df) > num_trips:
-        idx = rng.choice(len(df), size=num_trips, replace=False)
-        df = df.iloc[np.sort(idx)]
-    elif len(df) < num_trips:
-        print(f"[warn] only {len(df)} real trips (<= {max_trip_minutes}min) fall inside the {span_hours}h window "
-              f"starting {window_start} -- requested {num_trips}. Using all {len(df)}.")
-
-    df = df.reset_index(drop=True)
-    df.insert(0, "trip_id", [f"t{i:08d}" for i in range(len(df))])
-    return df[TLC_COLUMNS]
+    print(f"[window] {span_hours}h window starting {window_start}")
+    return df.reset_index(drop=True)
 
 
 def generate_synthetic(num_trips: int, num_zones: int, zipf_alpha: float,
@@ -229,14 +271,23 @@ def main():
     ap.add_argument("--tail-hours", type=float, default=0.0,
                     help="append extra real trips AFTER the scored window (ids tail*, no stressors, not in ground truth) "
                          "so the watermark keeps advancing; needed for outer-join 'unmatched' declarations")
+    ap.add_argument("--overlay-days", type=int, default=1,
+                    help="LOAD SCALING: stack the same window from this many different days onto one timeline "
+                         "(~N x the event rate, same replay time). 1 = off. Real data only")
+    ap.add_argument("--disjoint-stressors", action="store_true",
+                    help="CONTROL for mechanical compounding: lateness only hits fares that burst does NOT hit "
+                         "(same overall lateness share), so no fare ever gets two summed delays")
     ap.add_argument("--out-dir", default="./data")
+
     args = ap.parse_args()
 
     rng = np.random.default_rng(args.seed)
     start = datetime.now(timezone.utc) - timedelta(hours=args.span_hours)
 
     if args.tlc_parquet:
-        df = load_real(args.tlc_parquet, args.num_trips, args.span_hours, rng, args.max_trip_minutes)
+        df = load_real(args.tlc_parquet, args.num_trips, args.span_hours, rng, args.max_trip_minutes,
+                       args.overlay_days)
+
         print(f"Loaded {len(df)} real trips from {args.tlc_parquet} "
               f"(within a {args.span_hours}h window, trips <= {args.max_trip_minutes}min)")
     else:
@@ -247,18 +298,36 @@ def main():
     n = len(df)
     span_s = args.span_hours * 3600
 
-    # lateness only here (burst_fraction=0): burst has its own function + rng so adding it never
-    # changes the lateness realization -- needed for a clean additive baseline in the compounding test.
-    arrival_offset_s = compute_arrival_offsets(
-        n, args.lateness_fraction, args.lateness_scale_seconds,
-        0.0, args.burst_window_seconds, span_s, rng,
-    )
+    
+    burst_extra = None
     if args.burst_fraction > 0:
         base_t = pd.Timestamp(df["tpep_pickup_datetime"].min())
         fare_offset = (pd.to_datetime(df["tpep_dropoff_datetime"]) - base_t).dt.total_seconds().to_numpy()
-        arrival_offset_s = arrival_offset_s + burst_delay_offsets(
+        burst_extra = burst_delay_offsets(
             fare_offset, args.burst_fraction, args.burst_window_seconds,
             np.random.default_rng(args.seed + 2000), args.burst_scatter)
+
+    if args.disjoint_stressors and burst_extra is not None and args.lateness_fraction > 0:
+        # CONTROL: when both stressors hit one fare their delays are summed, which can create compounding by
+        # arithmetic alone. Here lateness is drawn only among fares burst did not hit, with the probability
+        # raised so the overall share of late fares stays the same.
+        burst_hit = burst_extra > 0
+        p = min(1.0, args.lateness_fraction / max(1e-9, 1.0 - burst_hit.mean()))
+        arrival_offset_s = np.zeros(n)
+        hit = (rng.random(n) < p) & ~burst_hit
+        arrival_offset_s[hit] = rng.exponential(scale=args.lateness_scale_seconds, size=int(hit.sum()))
+        arrival_offset_s = arrival_offset_s + burst_extra
+        print(f"[disjoint] {hit.mean():.1%} of fares late, {burst_hit.mean():.1%} burst, 0 hit by both")
+    else:
+        # lateness only here (burst_fraction=0): burst has its own function + rng so adding it never
+        # changes the lateness realization -- needed for a clean additive baseline in the compounding test.
+        arrival_offset_s = compute_arrival_offsets(
+            n, args.lateness_fraction, args.lateness_scale_seconds,
+            0.0, args.burst_window_seconds, span_s, rng,
+        )
+        if burst_extra is not None:
+            arrival_offset_s = arrival_offset_s + burst_extra
+
 
     if args.skew_delay_hot_share > 0:
         arrival_offset_s = arrival_offset_s + skew_delay_offsets(
@@ -273,26 +342,27 @@ def main():
     truth_path = out / "ground_truth.jsonl"
 
     with pickups_path.open("w") as fp, fares_path.open("w") as ff, truth_path.open("w") as ft:
-        for i in range(n):
-            row = df.iloc[i]
-            trip_id = row["trip_id"]
-            pu_t = pd.Timestamp(row["tpep_pickup_datetime"]).isoformat()
-            do_t = pd.Timestamp(row["tpep_dropoff_datetime"]).isoformat()
+        # itertuples instead of df.iloc[i]: identical output, ~100x faster once runs reach millions of trips
+        rows = df[TLC_COLUMNS].itertuples(index=False, name=None)
+        for i, (trip_id, pu, do, zone, fare, payment) in enumerate(rows):
+            pu_t = pd.Timestamp(pu).isoformat()
+            do_t = pd.Timestamp(do).isoformat()
 
             fp.write(json.dumps({
                 "trip_id": trip_id,
                 "event_time": pu_t,
-                "PULocationID": int(row["PULocationID"]),
+                "PULocationID": int(zone),
             }) + "\n")
 
             ff.write(json.dumps({
                 "trip_id": trip_id,
                 "event_time": do_t,                      # TRUE event time -- never perturbed
                 "arrival_delay_seconds": float(arrival_offset_s[i]),  # how late it's actually published
-                "fare_amount": float(row["fare_amount"]),
-                "payment_type": int(row["payment_type"]),
-                "PULocationID": int(row["PULocationID"]),
+                "fare_amount": float(fare),
+                "payment_type": int(payment),
+                "PULocationID": int(zone),
             }) + "\n")
+
 
             ft.write(json.dumps({"trip_id": trip_id, "true_dropoff_time": do_t}) + "\n")
 

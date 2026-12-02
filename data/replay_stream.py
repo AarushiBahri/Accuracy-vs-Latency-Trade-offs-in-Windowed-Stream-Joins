@@ -15,7 +15,9 @@ generator doesn't take literal hours to replay locally (e.g. 60x makes an
 hour of simulated span replay in one minute).
 """
 import argparse
+import bisect
 import json
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +43,10 @@ def main():
                     help="ISO time that maps to replay offset 0. MUST be identical for the pickups and fares replays; "
                          "otherwise each file uses its own min event time and the streams are misaligned.")
     ap.add_argument("--flush-interval-seconds", type=float, default=2.0, help="how often to write a new batch file")
+    ap.add_argument("--start-at", type=float, default=None,
+                    help="wall-clock epoch seconds at which replay offset 0 begins. Pass the SAME value to the pickups "
+                         "and fares replays: large files take seconds to load, and without a shared start each replay "
+                         "would start its clock whenever its own loading finished, misaligning the streams.")
     args = ap.parse_args()
 
     out = Path(args.out_dir)
@@ -50,38 +56,55 @@ def main():
     base_event_time = (datetime.fromisoformat(args.base_event_time) if args.base_event_time
                        else min(datetime.fromisoformat(r["event_time"]) for r in records))
 
-    # scheduled replay offset (in compressed wall-clock seconds) for each record
+    # scheduled replay offset (in compressed wall-clock seconds) for each record, and each record serialized
+    # once up front with its closing brace removed; arrival_ts is appended at write time as the last field
+    offsets, lines = [], []
     for r in records:
         et = datetime.fromisoformat(r["event_time"])
         true_offset_s = (et - base_event_time).total_seconds()
-        r["_replay_offset_s"] = (true_offset_s + r["_delay_s"]) / args.speed_multiplier
-    records.sort(key=lambda r: r["_replay_offset_s"])
+        offsets.append((true_offset_s + r["_delay_s"]) / args.speed_multiplier)
+        clean = {k: v for k, v in r.items() if not k.startswith("_") and k != "arrival_ts"}
+        lines.append(json.dumps(clean)[:-1] + ', "arrival_ts": ')
+    order = sorted(range(len(records)), key=offsets.__getitem__)
+    offsets = [offsets[j] for j in order]
+    lines = [lines[j] for j in order]
+    del records
 
-    print(f"Replaying {len(records)} records from {args.input} -> {args.out_dir} "
+    print(f"Replaying {len(lines)} records from {args.input} -> {args.out_dir} "
           f"(speed x{args.speed_multiplier}, flush every {args.flush_interval_seconds}s)")
 
-    replay_start = time.monotonic()
+    if args.start_at is not None:
+        wait = args.start_at - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        else:
+            print(f"[warn] loading finished {-wait:.1f}s after --start-at; raise the lead time")
+        replay_start = args.start_at
+    else:
+        replay_start = time.time()
+
     batch_idx = 0
     i = 0
-    n = len(records)
+    n = len(offsets)
     while i < n:
-        now_offset = time.monotonic() - replay_start
-        due = [r for r in records[i:] if r["_replay_offset_s"] <= now_offset]
-        if due:
-            batch_path = out / f"part-{batch_idx:06d}.json"
-            write_ts = time.time()
-            with batch_path.open("w") as f:
-                for r in due:
-                    clean = {k: v for k, v in r.items() if not k.startswith("_")}
-                    clean["arrival_ts"] = write_ts  # wall-clock time this record landed in the watched dir
-                    f.write(json.dumps(clean) + "\n")
+        now_offset = time.time() - replay_start
+        j = bisect.bisect_right(offsets, now_offset, lo=i)   # records i..j-1 are due (offsets are sorted)
+        if j > i:
+            write_ts = time.time()   # wall-clock time these records land in the watched dir
+            suffix = f"{write_ts}}}\n"
+            # write under a hidden name, then rename: Spark skips files starting with '.', and the rename is
+            # atomic, so Spark never reads a half-written batch file
+            tmp = out / f".part-{batch_idx:06d}.json.tmp"
+            with tmp.open("w") as f:
+                f.writelines(line + suffix for line in lines[i:j])
+            os.replace(tmp, out / f"part-{batch_idx:06d}.json")
             batch_idx += 1
-            i += len(due)
-            if i % 5000 < len(due):
-                print(f"  ... {i}/{n} records replayed at t={now_offset:.1f}s")
+            if i // 5000 != j // 5000:
+                print(f"  ... {j}/{n} records replayed at t={now_offset:.1f}s")
+            i = j
         time.sleep(args.flush_interval_seconds)
 
-    print(f"Done: {n} records replayed in {time.monotonic() - replay_start:.1f}s wall-clock")
+    print(f"Done: {n} records replayed in {time.time() - replay_start:.1f}s wall-clock")
 
 
 if __name__ == "__main__":
