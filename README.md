@@ -10,12 +10,13 @@ We measure how join completeness and latency degrade in Spark Structured Streami
 | Item | Value |
 |---|---|
 | Repository URL | https://github.com/AarushiBahri/Accuracy-vs-Latency-Trade-offs-in-Windowed-Stream-Joins |
-| Frozen version | `final-report` at commit `<paste hash>` |
+| Frozen version | `final-report` at commit 214aeb1eaf2efa868d0b033d60ff0142e484c5ce |
 | Access | Public |
 | Results frozen in | `results/new_*_results.csv` (858 runs, 18,377,232 trips) |
-"The tag final-report points to the commit that adds this row. The hash above is its parent."
 
-Everything in the report was produced by the code at the frozen tag. Create it with `git tag final-report && git push origin final-report` after the last commit.
+The tag `final-report` points to the commit that adds the hash above. The hash is that commit's parent, because a commit cannot contain its own hash.
+
+Everything in the report was produced by the code at the frozen tag.
 
 ## 2. Architecture and execution path
 
