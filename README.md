@@ -14,7 +14,7 @@ We measure how join completeness and latency degrade in Spark Structured Streami
 | Access | Public |
 | Results frozen in | `results/new_*_results.csv` (858 runs, 18,377,232 trips) |
 
-The tag `final-report` points to the commit that adds the hash above. The hash is that commit's parent, because a commit cannot contain its own hash.
+The hash above is the last commit that changed code or the report. The tag `final-report` points to the final commit on `main`, which differs from it only by README edits.
 
 Everything in the report was produced by the code at the frozen tag.
 
@@ -97,7 +97,7 @@ Seeds: 101-110 (main, disjoint, policy, window, outer), 201-203 (scale). Each se
 - `analysis/watermark_sim.py` supports the explanation only partly: it over-predicts burst-only loss (13.0% vs 2.9% measured at 5 min).
 - The adaptive watermark controller was **not implemented**.
 - Zone-keyed join "loss" at 10-30x load is measured when the run ends; it appears to be backlog, not dropped data.
-- One scale run is missing (98 of 99): zone join, 30x, 1 executor node (2 of 3 seeds). `sacct` shows 8 completed `swj-scale` jobs; 6 contributed the 98 rows, and two later ones (2425669, 2425670, Nov 15) completed with no rows in the CSV. `TODO: check their logs; push logs/sacct_jobs.txt`. Earlier team documents quoting 859 runs, 766 jobs, or p < 0.0001 are superseded.
+- One scale run is missing (98 of 99): zone join, 30x, 1 executor node (2 of 3 seeds). `sacct` shows 8 completed `swj-scale` jobs; 6 contributed the 98 rows, and two later ones (2425669, 2425670, Nov 15) completed with no rows in the CSV. Earlier team documents quoting 859 runs, 766 jobs, or p < 0.0001 are superseded.
 
 **Ownership** (as stated by the team; two items corrected to match the results files)
 
