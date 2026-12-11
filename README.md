@@ -96,8 +96,8 @@ Seeds: 101-110 (main, disjoint, policy, window, outer), 201-203 (scale). Each se
 - Positive lateness+burst compounding (+3.6 points on average) is consistent with delay stacking on the same fare; the disjoint control is **negative** (-2.0 on average) and its Spark-side cause is **unconfirmed**. The cluster test that would settle it (disjoint control under `--watermark-policy max`, 50 runs) was not run.
 - `analysis/watermark_sim.py` supports the explanation only partly: it over-predicts burst-only loss (13.0% vs 2.9% measured at 5 min).
 - The adaptive watermark controller was **not implemented**.
-- Zone-keyed join "loss" at 10-30x load is measured when the run ends; it appears to be backlog, not dropped data.
-- One scale run is missing (98 of 99): zone join, 30x, 1 executor node (2 of 3 seeds). `sacct` shows 8 completed `swj-scale` jobs; 6 contributed the 98 rows, and two later ones (2425669, 2425670, Nov 15) completed with no rows in the CSV. Earlier team documents quoting 859 runs, 766 jobs, or p < 0.0001 are superseded.
+- Zone-keyed join "loss" at 10 and 30 overlaid days is measured when the run ends; it appears to be backlog, not dropped data.
+- One scale run is missing (98 of 99): zone join, 30 overlaid days, 1 executor node (2 of 3 seeds). `sacct` shows 8 completed `swj-scale` jobs; 6 contributed the 98 rows, and two later ones (2425669, 2425670, Nov 15) completed with no rows in the CSV. Earlier team documents quoting 859 runs, 766 jobs, or p < 0.0001 are superseded.
 
 **Ownership** (as stated by the team; two items corrected to match the results files)
 
