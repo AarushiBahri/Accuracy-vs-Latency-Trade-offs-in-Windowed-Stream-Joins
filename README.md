@@ -48,7 +48,7 @@ bash scripts/setup_kafka.sh          # downloads Kafka 4.1.0 into tools/ and Spa
 
 Data: download `yellow_tripdata_2026-01.parquet` from the NYC TLC trip-record page into `data/raw/` (not stored in the repo). Compute nodes are usually offline, so run `setup_kafka.sh` on a login node.
 
-Hardware used: 40-core SeaWulf nodes. Main runs: 8 CPUs, 32 GB, 8 GB driver, private broker per task. Scale runs: exclusive nodes, worker 96 GB, executor 80 GB, driver 32 GB. `TODO: add CPU model from lscpu`.
+Hardware used: SeaWulf 40-core nodes (two 20-core Intel Xeon Gold 6148 at 2.4 GHz, 192 GB RAM, FDR InfiniBand). Single-node runs (642 array tasks incl. a 2-task setup test): `short-40core-shared`, 8 CPUs, 32 GB, 8 GB driver, private Kafka broker per task. Left-outer latency runs (120): exclusive `short-40core` nodes. Scale runs: exclusive nodes (`short-40core`; one 4-hour catch-up job on `long-40core`), 1 head node + 1, 2 or 4 workers, worker 96 GB, executor 80 GB, driver 32 GB. Partition counts are as reported by the run's author (`sacct`), consistent with the job scripts.
 
 ## 4. Reproduction procedure
 
