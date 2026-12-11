@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Option 2: zone-keyed join. Skew amplification x1/x5/x10 on the 3 busiest zones, with and without lateness.
 # Waits for the earlier grid so CPU contention doesn't distort batch timings.
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 until grep -q "MATRIX2 DONE" output/matrix2.log 2>/dev/null; do sleep 30; done
 mkdir -p output
 for seed in 1 2; do for f in 1 5 10; do for lat in 0 1; do

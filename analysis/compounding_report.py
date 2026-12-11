@@ -83,6 +83,16 @@ def compounding_check(rows):
             noise = (la_std + lb_std + lab_std) or 1e-9
             threshold = 2 * noise / max(min(la_n, lb_n, lab_n), 1) ** 0.5
 
+            # per-seed test (same seed => same base trips); this replaces the old std-based heuristic
+            seeds = {}
+            for r in rows:
+                if r["watermark"] == wm and r["join_window"] == jw and r["condition"] in (combo, key_a[0], key_b[0]):
+                    seeds.setdefault(r["seed"], {})[r["condition"]] = r["loss"]
+            I = [v[combo] - v[key_a[0]] - v[key_b[0]] for v in seeds.values() if len(v) == 3]
+            if len(I) >= 3:
+                from scipy import stats as _st
+                pval = _st.ttest_1samp(I, 0).pvalue
+                threshold = 0.0 if pval < 0.05 else float("inf")   # significant at p<0.05 => decided by sign
             if min(la_n, lb_n, lab_n) < 2:
                 verdict = "n/a (need >=2 seeds)"
             elif interaction > threshold:

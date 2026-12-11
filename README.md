@@ -1,140 +1,110 @@
-# Stress-Testing-Windowed-Stream-Joins
+# Accuracy-vs-Latency Trade-offs in Windowed Stream Joins Under Combined Real-World Imperfections
 
-Measuring how join completeness and latency degrade in Apache Spark Structured Streaming when late arrivals, traffic bursts, and key skew occur together, using Apache Kafka and real NYC taxi data.
+AMS 560 (Big Data Systems, Algorithms and Networks), Group 11, Stony Brook University, Fall 2026.
+Final report: `report/Group11_Final_Report.pdf`. This repository is its source code and data. Midterm material: `midterm/`.
 
-**Stream Processing | Apache Kafka | Spark Structured Streaming | SLURM / HPC**
+We measure how join completeness and latency degrade in Spark Structured Streaming when late arrivals, bursts and key skew occur alone and together, on real NYC Yellow Taxi data replayed through Kafka, scored against exact ground truth.
 
-*Accuracy-versus-Latency Trade-offs in Windowed Stream Joins Under Combined Real-World Imperfections*
+## 1. Repository and frozen version
 
-## Overview
-
-A streaming system that joins two live event streams, here **taxi pickups** and their **fare records**, must decide how long to wait for a late match before giving up. That waiting time is the **watermark**. Waiting longer catches more matches but increases latency and memory use. Waiting less is faster but silently drops late matches.
-
-Real streams rarely suffer one problem at a time. Late arrivals, traffic bursts, and skewed keys usually occur together, yet most prior work tests them separately. This project measures how join completeness and latency degrade under each problem alone and in combination, and checks whether the combined damage adds up or compounds.
-
-## Research questions
-
-1. How much data is lost under each problem as the watermark tightens?
-2. Do two problems together cause more loss than each alone predicts?
-3. Which problem hurts most per second of watermark tightening?
-
-## Approach
-
-- Real NYC taxi trips (January 2026) are split into a **pickup** and a **fare** event, matched on trip ID.
-- Since every trip has both events, we know exactly which pairs should match (the **ground truth**) and can count what Spark missed.
-- Each condition runs at **5 watermarks (5, 8, 10, 14, 20 min)** with **10 seeds**.
-- A **disjoint control** makes sure no fare is hit by both problems, to test *why* compounding happens.
-
-## Stressors
-
-| Stressor | What happens | Setting |
-|---|---|---|
-| **Lateness** | Some fares arrive late by a random delay | 50% of fares, average delay 10 min |
-| **Burst** | An outage holds fares back, then releases them all at once | Outage covering 30% of the time, released within 5 min |
-| **Skew** | The busiest pickup zones get extra traffic | Top 5 zones, 4× traffic |
-
-**7 conditions:** baseline, each stressor alone, and each pair (lateness+burst, lateness+skew, skew+burst).
-**Compounding** = loss(both) − [loss(A) + loss(B)]. A positive value means the two make each other worse.
-
-## Joins
-
-| Join | Key | Join window | Measures |
-|---|---|---|---|
-| **Inner** | trip ID | 2 hours | Accuracy and compounding (main experiment) |
-| **Left outer** | trip ID | 1 hour | Latency, including how long "no fare" answers take |
-| **Zone-keyed inner** | pickup zone | 2 hours | Cost of skew: busy zones become hot keys |
-
-All joins: a fare must come after its pickup and within the join window; watermark policy `min` (the slower stream's clock); a new micro-batch every 3 seconds.
-
-## Architecture
-
-Taxi data → stream generator (adds the problems) → **Kafka** (pickups and fares topics) → **Spark Structured Streaming** join with a watermark → scorer (compares with ground truth).
-
-Runs on Stony Brook's **SeaWulf** cluster with SLURM: **859 runs, ~18 million trips**, including multi-node Spark clusters (1, 2, 4 workers) at up to 30× normal traffic.
-
-## Key design decisions
-
-- **Separate watermark and join window:** shows which one actually causes the loss.
-- **Ground truth:** every trip has a known pickup–fare pair, so missed matches are counted exactly.
-- **Independent stressors:** each one can be switched on alone or in pairs.
-- **Disjoint control:**  normally a fare can be both late and caught in a burst. In this control, no fare gets both. If the extra loss disappears, compounding is caused by fares hit by both problems.
-- **10 seeds per setting:** every result is repeated on 10 different random datasets.
-- **Seeded data per run:** each run builds its own data, so runs are independent and exactly repeatable.
-- **Fresh Kafka topics per run:** no data leaks between runs.
-- **Outer join for latency:** an inner join can't time trips that never match.
-- **Overlay days:** raises traffic up to 30× while keeping it real taxi data.
-- **Multi-node Spark on SLURM:** tests scaling on 1, 2 and 4 worker nodes.
-- **Feeder job:** keeps the queue under SeaWulf's 100-job limit.
-
-
-## Metrics
-
-| Metric | Meaning |
+| Item | Value |
 |---|---|
-| Completeness | Matches found ÷ true matches |
-| Latency | Time from a match being possible to being output |
-| State size | Data Spark holds while waiting for matches |
+| Repository URL | `TODO: https://github.com/<owner>/<repo>` |
+| Frozen version | `TODO: git tag final-report` at commit `TODO: <40-char hash>` |
+| Access | `TODO: public, or private with instructor added as collaborator` |
+| Results frozen in | `results/new_*_results.csv` (858 runs, 18,377,232 trips) |
 
-## Findings
+Everything in the report was produced by the code at the frozen tag. Create it with `git tag final-report && git push origin final-report` after the last commit.
 
-**Loss (% of true matches missed), inner join, mean of 10 seeds**
+## 2. Architecture and execution path
 
-| Condition | 5 min | 8 min | 10 min | 14 min | 20 min |
-|---|---|---|---|---|---|
-| Lateness only | 16.1 | 11.1 | 8.6 | 5.2 | 2.3 |
-| Burst only | 2.9 | 1.6 | 1.9 | 1.1 | 0 |
-| Lateness + burst | 22.7 | 17.3 | 14.7 | 9.6 | 4.4 |
-| **Compounding** (points) | **+3.8** | **+4.6** | **+4.3** | **+3.3** | **+2.1** |
+```
+NYC TLC parquet -> data/generate_taxi_streams.py   (pickup + fare events, stressors, ground truth)
+                -> data/kafka_replay.py             (publish at scheduled arrival time, 60x speed)
+                -> Kafka topics (pickups, fares)    (data/kafka_topics.py, scripts/kafka_start.sh)
+                -> spark/streaming_join.py          (withWatermark on both streams + windowed join)
+                -> analysis/score_run.py            (compare with ground truth -> one CSV row per run)
+```
 
-Baseline and skew only: 0% at every watermark.
+- **One run end-to-end:** `run_sweep.sh` (generate, start Spark, replay, drain, score).
+- **Many runs on SeaWulf:** `slurm/make_experiments.py` writes the run lists; `slurm/run_array.slurm` runs one line per array task with its own Kafka broker; `slurm/feeder.sh` keeps the queue under the 100-job limit; `slurm/run_scale.slurm` builds a multi-node Spark standalone cluster (1 head + N workers) for the scale study.
+- **Join semantics** (`spark/streaming_join.py`, `build_join`): key equality plus `pickup_time <= fare_time <= pickup_time + window`; `--join-type inner|leftOuter`; `--join-key trip_id|zone`; `--watermark-policy min|max` sets `spark.sql.streaming.multipleWatermarkPolicy`; trigger 3 s.
+- **Stressors** (generator; they change arrival time only, never event time): lateness (50% of fares, Exp mean 600 s), burst (outage over 30% of the span, flushed within 300 s), skew (top-5 zones x4, x5 in scale runs), disjoint control (`--disjoint-stressors`).
+- **Metrics:** loss = missed true matches; match latency = emit time minus later of the two arrivals; unmatched latency (left outer) = emit minus pickup arrival.
 
-- **Compounding is real.** Late fares and bursts together lose **3.6 points more** than adding them up. It shows up at every watermark, across 10 seeds, with **p < 0.0001**. 
-- **We know why (Disjoint Control).** When no fare is hit by both problems, the extra loss disappears. Fares that are both late *and* stuck in a burst get both delays, which pushes them past the watermark.
-- **Lateness hurts most:** about **5× more** than bursts per second of watermark tightening. Skew loses nothing on a unique trip ID.
-- **Waiting is a trade-off, and accuracy wins.** A longer watermark cuts loss from **16% to 2%**, while matches still come out in about **1.5 s**. The only cost: "no fare" answers come about 15 minutes later (**70 → 85 min**).
-- **Policy matters.** Following the faster stream (`max`) makes bursts **6× worse** than the default (`min`).
-- **Scaling works, except for hot keys.** The trip-ID join handled **30× traffic** even on one node. A skewed zone join fell behind on every cluster size, because one busy key always lands on one task, so more machines don't help.
+**Midterm pilot (superseded):** everything from the midterm report is kept separately in `midterm/` (`midterm/results/{matrix,merged,outer}_results.csv`, the scripts that produced them in `midterm/scripts/`, and `midterm/Group11_Midterm_Progress_Report.pdf`). These are file-replay pilot runs (seeds 1-3, laptop); see `midterm/README.md`. **The final report, slides and every table here use `results/new_*_results.csv` only** (Kafka on SeaWulf, 10 seeds). Report Section 8 (R6) compares the two sets.
 
-## Repository structure
+## 3. Environment and dependencies
 
-| File | What it does |
+Tested on SeaWulf (Stony Brook) with Python 3.11 and Java 21 (Temurin).
+
+```bash
+python3.11 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt      # pyspark 4.3.0, confluent-kafka 2.16.1, pandas, numpy, scipy, pyarrow
+pip install matplotlib               # only for analysis/make_figures.py
+# Java 21 on PATH (slurm/env.sh expects tools/jdk), then, on a machine with internet:
+bash scripts/setup_kafka.sh          # downloads Kafka 4.1.0 into tools/ and Spark's Kafka connector jars into jars/
+```
+
+Data: download `yellow_tripdata_2026-01.parquet` from the NYC TLC trip-record page into `data/raw/` (not stored in the repo). Compute nodes are usually offline, so run `setup_kafka.sh` on a login node.
+
+Hardware used: 40-core SeaWulf nodes. Main runs: 8 CPUs, 32 GB, 8 GB driver, private broker per task. Scale runs: exclusive nodes, worker 96 GB, executor 80 GB, driver 32 GB. `TODO: add CPU model from lscpu`.
+
+## 4. Reproduction procedure
+
+**A. Regenerate every table and figure from the recorded results (no cluster needed, about 1 minute):**
+
+```bash
+python analysis/compounding_stats.py      # per-watermark interaction table -> out/compounding_table.csv
+python analysis/make_figures.py           # out/fig_*.pdf and out/tab_*.tex used by the report
+python analysis/watermark_sim.py          # offline watermark model (about 40 s), run from the repo root
+```
+
+| Report item | Produced by |
 |---|---|
-| `data/generate_taxi_streams.py` | Turns real trips into pickup and fare streams, adds the stressors, and writes the ground truth |
-| `data/kafka_replay.py` | Sends the events into Kafka at their real arrival times |
-| `data/kafka_topics.py` | Creates and deletes each run's Kafka topics |
-| `spark/streaming_join.py` | The Spark Structured Streaming join (inner, left outer or zone-keyed) with the watermark |
-| `run_sweep.sh` | Runs one full experiment: generate → stream → join → score |
-| `analysis/score_run.py` | Compares Spark's output with the ground truth: loss and latency |
-| `analysis/merge_results.py` | Combines per-run results into one file and reports missing runs |
-| `analysis/compounding_report.py` | Compounding table and which stressor hurts most |
-| `analysis/pooled_interaction.py` | Statistical test (p-value) for lateness + burst compounding |
-| `scripts/kafka_start.sh`, `kafka_stop.sh` | Start and stop a Kafka broker for a run |
-| `slurm/make_experiments.py` | Writes the list of all 859 experiments |
-| `slurm/run_array.slurm` | Runs the small experiments as a SLURM job array |
-| `slurm/run_scale.slurm` | Builds a multi-node Spark cluster and runs the scale tests |
-| `slurm/feeder.sh` | Submits everything while staying under SeaWulf's 100-job limit |
+| Fig. 1 architecture | `make_figures.py` -> `out/fig_architecture.pdf` |
+| Table 2, Fig. 2 (compounding, disjoint control) | `make_figures.py`, `compounding_stats.py` |
+| Table 3 (policy) | `make_figures.py` -> `out/tab_policy.tex` |
+| Join-window numbers | `out/window_table.csv` |
+| Fig. 3 (latency trade-off) | `make_figures.py` -> `out/fig_tradeoff.pdf`, `out/tradeoff_data.csv` |
+| Table 4 (scale) | `make_figures.py` -> `out/tab_scale.tex` |
+| Offline-model numbers in Sec. 8 | `watermark_sim.py` |
 
-
-## Running it
+**B. Re-run the experiments (SeaWulf or any SLURM cluster; hours of compute):**
 
 ```bash
-git clone https://github.com/siddhiwanzkhade/Stress-Testing-Windowed-Stream-Joins.git
-cd Stress-Testing-Windowed-Stream-Joins
-pip install -r requirements.txt
+python slurm/make_experiments.py                     # writes experiments/{main,disjoint,policy,window,outer,scale}.txt
+mkdir -p logs/slurm
+sbatch --array=1-$(wc -l < experiments/main.txt)%20 slurm/run_array.slurm experiments/main.txt
+sbatch --nodes=3 slurm/run_scale.slurm experiments/scale.txt     # 2 executor nodes; --nodes=2 / 5 for 1 / 4
+python analysis/merge_results.py results/array/main -o results/new_main_results.csv
 ```
 
-**See our results:** they're already in `results/` (`new_*_results.csv`). To recompute the compounding analysis from them:
-```bash
-python analysis/compounding_report.py --results-log results/new_main_results.csv
-python analysis/pooled_interaction.py results/new_main_results.csv
-```
+Single local run: `./run_sweep.sh --condition lateness+burst --watermark "10 minutes" --join-window "2 hours" --seed 101 --num-trips 3000 --span-hours 1 --lateness-fraction 0.5 --lateness-scale 600 --burst-fraction 0.3 --burst-window 300 --source kafka --kafka-bootstrap "$BOOT"` (start a broker first with `scripts/kafka_start.sh`).
 
-**Rerun all 859 experiments** (needs a SLURM cluster, Java 17/21, Python 3.11, and the January 2026 Yellow Taxi parquet from NYC TLC in `data/raw/`): follow the setup at the top of `requirements.txt`, then:
-```bash
-python slurm/make_experiments.py
-sbatch slurm/feeder.sh
-```
+Seeds: 101-110 (main, disjoint, policy, window, outer), 201-203 (scale). Each seed fixes the generated data, so a re-run reproduces the inputs exactly; Spark timing, and therefore loss at the margin, can differ between runs.
 
-*Big Data Systems, Algorithms and Networks (Fall 2026), Stony Brook University*
+## 5. Verification and ownership
 
+**What was checked**
+- Every number in the report is recomputed from `results/` by the scripts above; row counts: main 350, disjoint 50, policy 90, window 150, outer 120, scale 98 = 858.
+- Statistics are per-watermark over 10 seeds. An earlier pooled test (`analysis/pooled_interaction.py`) reuses the same seeds at every watermark and is **not** valid; it is kept only for history.
 
+**Known gaps and negative results (also in the report)**
+- Positive lateness+burst compounding (+3.6 points on average) is consistent with delay stacking on the same fare; the disjoint control is **negative** (-2.0 on average) and its Spark-side cause is **unconfirmed**. The cluster test that would settle it (disjoint control under `--watermark-policy max`, 50 runs) was not run.
+- `analysis/watermark_sim.py` supports the explanation only partly: it over-predicts burst-only loss (13.0% vs 2.9% measured at 5 min).
+- The adaptive watermark controller was **not implemented**.
+- Zone-keyed join "loss" at 10-30x load is measured when the run ends; it appears to be backlog, not dropped data.
+- One scale run is missing (98 of 99): zone join, 30x, 1 executor node (2 of 3 seeds). `sacct` shows 8 completed `swj-scale` jobs; 6 contributed the 98 rows, and two later ones (2425669, 2425670, Nov 15) completed with no rows in the CSV. `TODO: check their logs; push logs/sacct_jobs.txt`. Earlier team documents quoting 859 runs, 766 jobs, or p < 0.0001 are superseded.
+
+**Ownership** (as stated by the team; two items corrected to match the results files)
+
+| Member | Contribution |
+|---|---|
+| Aarushi Bahri | Core pipeline and pilot: co-designed the experiment design (stressor conditions, watermark grid, metrics) that the final runs reused; file-replay harness (midterm pilot only), Spark windowed join with separate watermark and join-window parameters, ground-truth scoring (loss, match latency, state size, per-batch logs), pilot experiments including left-outer latency. **Final phase:** reviewed the Kafka/SeaWulf results against the CSVs, wrote the per-watermark compounding statistics (`analysis/compounding_stats.py`), the figure/table scripts (`analysis/make_figures.py`), the offline watermark model (`analysis/watermark_sim.py`), the number audit, the final report (PDF), this README, and the final presentation. |
+| Siddhi Wanzkhade | Kafka ingestion (per-run producer, fresh topics, arrival timestamps); SeaWulf port (broker per SLURM job, offline connector setup, job arrays, feeder script for the 100-job limit); multi-node Spark clusters (1 master, 1-4 workers); ran the main experiments: the full set at 10 seeds on the cluster (858 recorded runs, 18,377,232 trips) with a drain check so unread records are not counted as loss. |
+| Urvil Naik | NYC taxi stream generator (pickup and fare events with shared `trip_id` ground truth); lateness, burst and skew stressors (arrival time only); join-window sweep (15 min to 2 h): a 1-hour window is enough at a 20-minute watermark. |
+| Aniket Pravin Kumar | Analysis scripts merging all sweeps and computing the compounding metric L(AB) - L(A) - L(B) per seed and watermark; significance tests (t-test, Wilcoxon, bootstrap CI; the pooled version was superseded by the per-watermark tests); sensitivity ranking (lateness about 4.8x more damaging than burst per minute of watermark tightening); min vs max watermark policy (burst-only loss 2.9% vs 19.1% at 5 min). |
+| Vidisha Deshpande | Disjoint-control design (no fare hit by both stressors): the excess loss reverses to -2.0 points on average (vs +3.6 in the default generator), which shows the positive excess is not a Spark-level interaction; the cause of the negative residual is unconfirmed. Load-scaling method (overlaying 1, 5, 10 or 30 days onto one timeline). Analysis of batch time and state size across 1-4 workers: the trip-id join is flat to 30 overlaid days, and the zone-keyed join falls behind at every cluster size. |
+
+Data: NYC TLC Yellow Taxi trip records (January 2026), public. No personal data beyond what TLC publishes.

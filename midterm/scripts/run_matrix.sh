@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Full experiment grid: 7 conditions x seeds x watermarks. Never aborts on a failed run; logs failures.
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 SEEDS=(1 2)
 WMS=("5 minutes" "20 minutes")
 COMMON=(--join-window "2 hours" --num-trips 3000 --span-hours 1 --speed-multiplier 60 --results-log ./output/matrix_results.csv)

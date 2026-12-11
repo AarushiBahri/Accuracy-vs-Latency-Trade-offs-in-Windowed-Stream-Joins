@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Left-outer-join grid: completeness AND time-to-declare-unmatched, per watermark. Resumable.
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 LOG=./output/outer_results.csv
 COMMON=(--join-window "1 hour" --num-trips 3000 --span-hours 1 --speed-multiplier 60 --join-type leftOuter --tail-hours 2.5 --results-log $LOG)
 L=(--lateness-fraction 0.5 --lateness-scale 600)

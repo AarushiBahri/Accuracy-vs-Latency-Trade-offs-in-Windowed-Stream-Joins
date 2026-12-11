@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Follow-up grid: intermediate watermarks + seed 3, focused on the lateness+burst pair (the only pair with a non-zero interaction).
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 COMMON=(--join-window "2 hours" --num-trips 3000 --span-hours 1 --speed-multiplier 60 --results-log ./output/matrix2_results.csv)
 L=(--lateness-fraction 0.5 --lateness-scale 600)
 B=(--burst-fraction 0.3 --burst-window 300)
